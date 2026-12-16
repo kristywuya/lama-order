@@ -44,6 +44,16 @@
   #submit { border:0; border-radius:24px; padding:13px 22px; font-size:17px; font-weight:700; background:var(--red); color:#fff; }
   #submit:disabled { background:#d8cfc6; }
   .center { text-align:center; padding:60px 24px; color:var(--muted); font-size:16px; }
+  .who { padding:12px 14px 14px; }
+  .field { margin-top:10px; }
+  .field:first-child { margin-top:0; }
+  .field label { display:block; font-size:14px; color:var(--muted); margin-bottom:5px; }
+  .req { color:var(--red); font-size:12px; margin-left:4px; }
+  .field input, .field textarea { width:100%; font-size:17px; padding:10px 12px; border:1.5px solid var(--line);
+    border-radius:10px; font-family:inherit; background:#fff; color:var(--ink); }
+  .field input:focus, .field textarea:focus { outline:none; border-color:var(--red); }
+  .field input.bad { border-color:var(--red); background:#fff5f4; }
+  .field input:disabled, .field textarea:disabled { background:#f6f2ed; color:var(--muted); }
   #toast { position:fixed; left:50%; bottom:110px; transform:translateX(-50%); background:rgba(40,32,28,.92); color:#fff;
            padding:10px 18px; border-radius:20px; font-size:15px; opacity:0; transition:opacity .25s; pointer-events:none; z-index:9; }
   #toast.show { opacity:1; }
@@ -75,13 +85,15 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbzxHrdFRdSo1imtIMy8Lmzb
 const $ = id => document.getElementById(id);
 const fmt = n => '$' + Number(n || 0).toLocaleString('en-US');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
-const state = { gid:'', group:null, products:[], qty:{}, saved:{}, stats:{ total:0, people:0 }, threshold:5000, me:{} };
+const state = { gid:'', group:null, products:[], qty:{}, saved:{}, stats:{ total:0, people:0 }, threshold:5000, me:{},
+                nick:'', note:'', savedNick:'', savedNote:'' };
 
 const priceOf = code => (state.products.find(p => p.code === code) || {}).price || 0;
 const sumOf = obj => Object.entries(obj).reduce((s, [c, q]) => s + priceOf(c) * q, 0);
 const countOf = obj => Object.values(obj).reduce((s, q) => s + q, 0);
 const isOpen = () => state.group.open && (!state.group.deadline || Date.now() < state.group.deadline);
 const changed = () => {
+  if (state.nick.trim() !== state.savedNick || state.note.trim() !== state.savedNote) return true;
   const keys = new Set([...Object.keys(state.qty), ...Object.keys(state.saved)]);
   for (const k of keys) if ((state.qty[k] || 0) !== (state.saved[k] || 0)) return true;
   return false;
@@ -113,6 +125,8 @@ function apply(d) {
   Object.assign(state, { group: d.group, products: d.products, stats: d.stats, threshold: d.threshold, me: d.me });
   state.saved = { ...d.myItems };
   state.qty = { ...d.myItems };
+  state.nick = state.savedNick = d.myNick || '';
+  state.note = state.savedNote = d.myNote || '';
   renderAll();
 }
 
@@ -123,11 +137,29 @@ function renderAll() {
 
   const cats = [...new Set(state.products.map(p => p.cat))];
   $('nav').innerHTML = cats.map((c, i) => `<button data-cat="${i}">${esc(c)}</button>`).join('');
-  $('list').innerHTML = cats.map((c, i) => `
+  $('list').innerHTML = `
+    <section>
+      <h2>訂購人</h2>
+      <div class="who">
+        <div class="field">
+          <label for="nick">稱呼<span class="req">必填</span></label>
+          <input id="nick" maxlength="20" placeholder="例：3樓 王媽媽" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="note">備註（選填）</label>
+          <textarea id="note" maxlength="100" rows="2" placeholder="例：幫林太太一起訂、週六才能取貨"></textarea>
+        </div>
+      </div>
+    </section>` + cats.map((c, i) => `
     <section id="cat${i}">
       <h2>${esc(c)}</h2>
       ${state.products.filter(p => p.cat === c).map(rowHtml).join('')}
     </section>`).join('');
+
+  $('nick').value = state.nick;
+  $('note').value = state.note;
+  $('nick').addEventListener('input', e => { state.nick = e.target.value; e.target.classList.remove('bad'); update(); });
+  $('note').addEventListener('input', e => { state.note = e.target.value; update(); });
 
   document.documentElement.style.setProperty('--hd', $('hd').offsetHeight + 'px');
   update();
@@ -164,15 +196,21 @@ function update() {
     $('gsub').textContent = open ? `結單 ${t}・${remain(state.group.deadline)}` : `已於 ${t} 結單`;
   }
 
-  // 免運進度
+  // 免運進度（目錄沒設免運門檻就不顯示）
+  document.querySelector('.prog').hidden = !state.threshold;
+  $('progtxt').hidden = !state.threshold;
+  if (state.threshold) {
   $('bar').style.width = Math.min(100, projected / state.threshold * 100) + '%';
   $('progtxt').textContent = projected >= state.threshold
     ? `全團 ${fmt(projected)}，已達免運 🎉`
     : `全團 ${fmt(projected)}，再 ${fmt(state.threshold - projected)} 就免運`;
+  }
 
   // 結單提示
   $('banner').innerHTML = open ? '' :
     `<div class="banner">這團已經結單囉，以下是你的訂單（不能再修改）。</div>`;
+
+  $('nick').disabled = $('note').disabled = !open;
 
   // 每列數量與按鈕
   document.querySelectorAll('.row').forEach(row => {
@@ -185,13 +223,13 @@ function update() {
 
   // 底部
   const n = countOf(state.qty);
-  $('mineLabel').textContent = n ? `${state.me.name || ''} 共 ${n} 件` : '還沒選商品';
+  $('mineLabel').textContent = n ? `${state.nick.trim() || state.me.name || ''} 共 ${n} 件` : '還沒選商品';
   $('mineTotal').textContent = fmt(mine);
   const btn = $('submit');
   const hasSaved = countOf(state.saved) > 0;
   if (!open) { btn.textContent = '已結單'; btn.disabled = true; return; }
   btn.textContent = !hasSaved ? '送出訂單' : (n ? '更新訂單' : '取消訂單');
-  btn.disabled = !changed();
+  btn.disabled = !changed() || (!hasSaved && !n);
 }
 
 function remain(ms) {
@@ -226,12 +264,19 @@ $('nav').addEventListener('click', e => {
 
 $('submit').addEventListener('click', async () => {
   const items = Object.entries(state.qty).filter(([, q]) => q > 0).map(([code, qty]) => ({ code, qty }));
-  if (!items.length && !confirm('確定要取消你的訂單嗎？')) return;
+  if (items.length && !state.nick.trim()) {
+    $('nick').classList.add('bad');
+    $('nick').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    $('nick').focus();
+    toast('請先填寫稱呼喔', true);
+    return;
+  }
+  if (!items.length && countOf(state.saved) && !confirm('確定要取消你的訂單嗎？')) return;
   const btn = $('submit');
   btn.disabled = true;
   btn.textContent = '送出中…';
   try {
-    apply(await api('submit', { items }));
+    apply(await api('submit', { items, nick: state.nick.trim(), note: state.note.trim() }));
     toast(items.length ? '訂單已送出 ✓' : '已取消你的訂單');
   } catch (e) {
     toast(e.message, true);
