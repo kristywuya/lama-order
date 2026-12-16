@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>團購下單</title>
+<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<style>
+  :root { --red:#b83227; --bg:#f6f2ed; --line:#ece4dc; --muted:#8a7f75; --ink:#2b2420; --hd:150px; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; font-family:-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;
+         background:var(--bg); color:var(--ink); padding-bottom:calc(96px + env(safe-area-inset-bottom)); }
+  header { position:sticky; top:0; z-index:5; background:var(--red); color:#fff; padding:14px 16px 0; }
+  header h1 { margin:0; font-size:20px; }
+  .sub { font-size:14px; opacity:.92; margin-top:4px; }
+  .prog { margin-top:10px; height:8px; border-radius:4px; background:rgba(255,255,255,.28); overflow:hidden; }
+  .prog > div { height:100%; width:0; background:#ffd66b; transition:width .3s; }
+  .progtxt { font-size:13px; margin-top:5px; }
+  nav { display:flex; gap:8px; overflow-x:auto; padding:10px 0 12px; scrollbar-width:none; }
+  nav::-webkit-scrollbar { display:none; }
+  nav button { flex:none; border:0; border-radius:16px; padding:6px 12px; font-size:14px;
+               background:rgba(255,255,255,.18); color:#fff; }
+  .banner { margin:10px; padding:12px 14px; border-radius:12px; background:#fff3cd; color:#7a5a00; font-size:15px; }
+  section { background:#fff; margin:10px 10px 0; border-radius:14px; overflow:hidden; scroll-margin-top:calc(var(--hd) + 8px); }
+  h2 { margin:0; padding:10px 14px; font-size:14px; color:var(--muted); background:#fbf8f4; border-bottom:1px solid var(--line); }
+  .row { display:grid; grid-template-columns:1fr auto; gap:6px 10px; align-items:center; padding:12px 14px; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:0; }
+  .row.on { background:#fff6ee; }
+  .name { font-size:17px; font-weight:600; }
+  .spec { font-size:13px; color:var(--muted); margin-top:2px; }
+  .price { font-size:16px; color:var(--red); font-weight:600; margin-top:4px; }
+  .step { display:flex; align-items:center; gap:4px; }
+  .step button { width:42px; height:42px; border-radius:50%; border:1.5px solid var(--red); background:#fff;
+                 color:var(--red); font-size:24px; line-height:1; padding:0; }
+  .step button.plus { background:var(--red); color:#fff; }
+  .step button:disabled { opacity:.3; }
+  .q { min-width:34px; text-align:center; font-size:20px; font-weight:700; }
+  .row:not(.on) .q { color:#c9bfb5; }
+  footer { position:fixed; left:0; right:0; bottom:0; z-index:6; background:#fff; display:flex; align-items:center; gap:12px;
+           padding:12px 16px calc(12px + env(safe-area-inset-bottom)); box-shadow:0 -2px 12px rgba(0,0,0,.08); }
+  .mine { flex:1; }
+  .mine b { font-size:22px; color:var(--red); }
+  .mine small { display:block; color:var(--muted); font-size:13px; }
+  #submit { border:0; border-radius:24px; padding:13px 22px; font-size:17px; font-weight:700; background:var(--red); color:#fff; }
+  #submit:disabled { background:#d8cfc6; }
+  .center { text-align:center; padding:60px 24px; color:var(--muted); font-size:16px; }
+  #toast { position:fixed; left:50%; bottom:110px; transform:translateX(-50%); background:rgba(40,32,28,.92); color:#fff;
+           padding:10px 18px; border-radius:20px; font-size:15px; opacity:0; transition:opacity .25s; pointer-events:none; z-index:9; }
+  #toast.show { opacity:1; }
+  #toast.err { background:#b83227; }
+</style>
+</head>
+<body>
+<header id="hd" hidden>
+  <h1 id="gname"></h1>
+  <div class="sub" id="gsub"></div>
+  <div class="prog"><div id="bar"></div></div>
+  <div class="progtxt" id="progtxt"></div>
+  <nav id="nav"></nav>
+</header>
+<div id="banner"></div>
+<main id="list"><div class="center">載入中…</div></main>
+<footer id="ft" hidden>
+  <div class="mine"><small id="mineLabel">我的小計</small><b id="mineTotal">$0</b></div>
+  <button id="submit" disabled>送出訂單</button>
+</footer>
+<div id="toast"></div>
+
+<script>
+// ====== 請填入 ======
+const LIFF_ID = '2013217784-QbCxpr6J';
+const API_URL = 'https://script.google.com/macros/s/AKfycbzxHrdFRdSo1imtIMy8Lmzbc2CKCOFPEP-q_GWirotAwUTCjGOOfID4Hol4qU6rzfq7/exec';
+// ===================
+
+const $ = id => document.getElementById(id);
+const fmt = n => '$' + Number(n || 0).toLocaleString('en-US');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+const state = { gid:'', group:null, products:[], qty:{}, saved:{}, stats:{ total:0, people:0 }, threshold:5000, me:{} };
+
+const priceOf = code => (state.products.find(p => p.code === code) || {}).price || 0;
+const sumOf = obj => Object.entries(obj).reduce((s, [c, q]) => s + priceOf(c) * q, 0);
+const countOf = obj => Object.values(obj).reduce((s, q) => s + q, 0);
+const isOpen = () => state.group.open && (!state.group.deadline || Date.now() < state.group.deadline);
+const changed = () => {
+  const keys = new Set([...Object.keys(state.qty), ...Object.keys(state.saved)]);
+  for (const k of keys) if ((state.qty[k] || 0) !== (state.saved[k] || 0)) return true;
+  return false;
+};
+
+async function api(action, extra = {}) {
+  const res = await fetch(API_URL, {
+    method: 'POST',
+    body: JSON.stringify({ action, gid: state.gid, idToken: liff.getIDToken(), ...extra }),
+  });
+  const d = await res.json();
+  if (!d.ok) throw new Error(d.error || '發生錯誤，請稍後再試');
+  return d;
+}
+
+async function main() {
+  try {
+    await liff.init({ liffId: LIFF_ID });
+    if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
+    state.gid = new URLSearchParams(location.search).get('g') || '';
+    if (!state.gid) throw new Error('連結少了團號，請從 LINE 群組裡的下單連結開啟');
+    apply(await api('init'));
+  } catch (e) {
+    $('list').innerHTML = `<div class="center">😢 ${esc(e.message)}</div>`;
+  }
+}
+
+function apply(d) {
+  Object.assign(state, { group: d.group, products: d.products, stats: d.stats, threshold: d.threshold, me: d.me });
+  state.saved = { ...d.myItems };
+  state.qty = { ...d.myItems };
+  renderAll();
+}
+
+function renderAll() {
+  $('hd').hidden = false;
+  $('ft').hidden = false;
+  $('gname').textContent = state.group.name;
+
+  const cats = [...new Set(state.products.map(p => p.cat))];
+  $('nav').innerHTML = cats.map((c, i) => `<button data-cat="${i}">${esc(c)}</button>`).join('');
+  $('list').innerHTML = cats.map((c, i) => `
+    <section id="cat${i}">
+      <h2>${esc(c)}</h2>
+      ${state.products.filter(p => p.cat === c).map(rowHtml).join('')}
+    </section>`).join('');
+
+  document.documentElement.style.setProperty('--hd', $('hd').offsetHeight + 'px');
+  update();
+}
+
+function rowHtml(p) {
+  const q = state.qty[p.code] || 0;
+  return `
+    <div class="row${q ? ' on' : ''}" data-code="${esc(p.code)}">
+      <div>
+        <div class="name">${esc(p.name)}</div>
+        <div class="spec">${esc(p.spec)}</div>
+        <div class="price">${fmt(p.price)}</div>
+      </div>
+      <div class="step">
+        <button class="minus" data-d="-1" aria-label="減少">−</button>
+        <span class="q">${q}</span>
+        <button class="plus" data-d="1" aria-label="增加">＋</button>
+      </div>
+    </div>`;
+}
+
+function update() {
+  const open = isOpen();
+  const mine = sumOf(state.qty);
+  const projected = state.stats.total - sumOf(state.saved) + mine;
+
+  // 結單時間
+  if (!state.group.deadline) {
+    $('gsub').textContent = open ? '由團主手動結單' : '已結單';
+  } else {
+    const d = new Date(state.group.deadline);
+    const t = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    $('gsub').textContent = open ? `結單 ${t}・${remain(state.group.deadline)}` : `已於 ${t} 結單`;
+  }
+
+  // 免運進度
+  $('bar').style.width = Math.min(100, projected / state.threshold * 100) + '%';
+  $('progtxt').textContent = projected >= state.threshold
+    ? `全團 ${fmt(projected)}，已達免運 🎉`
+    : `全團 ${fmt(projected)}，再 ${fmt(state.threshold - projected)} 就免運`;
+
+  // 結單提示
+  $('banner').innerHTML = open ? '' :
+    `<div class="banner">這團已經結單囉，以下是你的訂單（不能再修改）。</div>`;
+
+  // 每列數量與按鈕
+  document.querySelectorAll('.row').forEach(row => {
+    const q = state.qty[row.dataset.code] || 0;
+    row.classList.toggle('on', q > 0);
+    row.querySelector('.q').textContent = q;
+    row.querySelector('.minus').disabled = !open || q === 0;
+    row.querySelector('.plus').disabled = !open || q >= 99;
+  });
+
+  // 底部
+  const n = countOf(state.qty);
+  $('mineLabel').textContent = n ? `${state.me.name || ''} 共 ${n} 件` : '還沒選商品';
+  $('mineTotal').textContent = fmt(mine);
+  const btn = $('submit');
+  const hasSaved = countOf(state.saved) > 0;
+  if (!open) { btn.textContent = '已結單'; btn.disabled = true; return; }
+  btn.textContent = !hasSaved ? '送出訂單' : (n ? '更新訂單' : '取消訂單');
+  btn.disabled = !changed();
+}
+
+function remain(ms) {
+  const m = Math.max(0, Math.floor((ms - Date.now()) / 60000));
+  const d = Math.floor(m / 1440), h = Math.floor(m % 1440 / 60), mm = m % 60;
+  if (d) return `剩 ${d} 天 ${h} 小時`;
+  if (h) return `剩 ${h} 小時 ${mm} 分`;
+  return `剩 ${mm} 分鐘`;
+}
+
+function toast(msg, err) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'show' + (err ? ' err' : '');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.className = ''; }, 2500);
+}
+
+$('list').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-d]');
+  if (!btn || !isOpen()) return;
+  const code = btn.closest('.row').dataset.code;
+  const q = Math.min(99, Math.max(0, (state.qty[code] || 0) + Number(btn.dataset.d)));
+  if (q) state.qty[code] = q; else delete state.qty[code];
+  update();
+});
+
+$('nav').addEventListener('click', e => {
+  const b = e.target.closest('button[data-cat]');
+  if (b) $('cat' + b.dataset.cat).scrollIntoView({ behavior: 'smooth' });
+});
+
+$('submit').addEventListener('click', async () => {
+  const items = Object.entries(state.qty).filter(([, q]) => q > 0).map(([code, qty]) => ({ code, qty }));
+  if (!items.length && !confirm('確定要取消你的訂單嗎？')) return;
+  const btn = $('submit');
+  btn.disabled = true;
+  btn.textContent = '送出中…';
+  try {
+    apply(await api('submit', { items }));
+    toast(items.length ? '訂單已送出 ✓' : '已取消你的訂單');
+  } catch (e) {
+    toast(e.message, true);
+    update();
+  }
+});
+
+setInterval(() => { if (state.group) update(); }, 30000);
+main();
+</script>
+</body>
+</html>
